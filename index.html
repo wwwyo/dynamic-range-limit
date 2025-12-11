@@ -16,16 +16,525 @@
       the difference, you'll need to view the demo on a display that supports
       the full brightness range of HDR content.
     </p>
-
-    <img src="gioia-pixel-ultrahdr.jpg" alt="ホバー" tabindex="0" />
-    <img src="gioia-pixel-ultrahdr.jpg" alt="ホバー2" tabindex="0" class="sdr" />
-
     <h2>SDR image</h2>
+    ホバーするとHDRになります。
+    <img src="gioia-pixel-ultrahdr.jpg" alt="ホバー2" tabindex="0" class="" />
+    <h2>HDR image</h2>
+    ずっとHDR
+    <img src="gioia-pixel-ultrahdr.jpg" alt="ホバー" tabindex="0" class="hdr"/>
+
+
+    <h2>HDR image</h2>
     <img
       src="hdr.png"
       alt="SDR image"
-      class="sdr"
       tabindex="0" />
+
+    <h2>WebGPU HDR Demo</h2>
+    <p>
+      WebGPUを使用してHDR表現が可能です。<code>toneMapping: { mode: "extended" }</code>と
+      <code>format: "rgba16float"</code>を使用することで、1.0を超える輝度値（白より明るい色）を
+      表現できます。
+    </p>
+
+    <div class="canvas-container">
+      <div class="canvas-item">
+        <h3>SDR (standard トーンマッピング)</h3>
+        <canvas id="canvas-sdr" width="400" height="300"></canvas>
+      </div>
+      <div class="canvas-item">
+        <h3>HDR (extended トーンマッピング)</h3>
+        <canvas id="canvas-hdr" width="400" height="300"></canvas>
+      </div>
+    </div>
+
+    <div class="controls">
+      <label>
+        トーンマッピング明るさ:
+        <input type="range" id="brightness" min="0.5" max="4" step="0.1" value="1.5">
+        <span id="brightness-value">1.5</span>
+      </label>
+    </div>
+
+    <h2>単色 HDR 輝度比較</h2>
+    <p>
+      同じ色でHDR輝度の違いを比較できます。スライダーで輝度を調整すると、
+      HDRディスプレイでは右側がより明るく表示されます。
+    </p>
+
+    <div class="canvas-container">
+      <div class="canvas-item">
+        <h3>輝度 1.0（SDR相当）</h3>
+        <canvas id="canvas-solid-sdr" width="400" height="200"></canvas>
+      </div>
+      <div class="canvas-item">
+        <h3>輝度 <span id="hdr-brightness-label">2.0</span>（HDR）</h3>
+        <canvas id="canvas-solid-hdr" width="400" height="200"></canvas>
+      </div>
+    </div>
+
+    <div class="controls">
+      <label>
+        色選択:
+        <select id="color-select">
+          <option value="white">白</option>
+          <option value="red">赤</option>
+          <option value="green">緑</option>
+          <option value="blue">青</option>
+          <option value="yellow">黄</option>
+          <option value="cyan">シアン</option>
+          <option value="magenta">マゼンタ</option>
+        </select>
+      </label>
+      <label>
+        HDR輝度:
+        <input type="range" id="solid-brightness" min="1" max="5" step="0.1" value="2">
+        <span id="solid-brightness-value">2.0</span>
+      </label>
+    </div>
+
+    <div id="support-info"></div>
+
+    <script type="module">
+      // 単色用シェーダー（vec4fでアライメント問題を回避）
+      const solidShaderCode = `
+        struct Uniforms {
+          colorAndBrightness: vec4f,  // xyz=color, w=brightness
+        }
+
+        @group(0) @binding(0) var<uniform> uniforms: Uniforms;
+
+        struct VertexOutput {
+          @builtin(position) position: vec4f,
+        }
+
+        @vertex
+        fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
+          var pos = array<vec2f, 3>(
+            vec2f(-1.0, -1.0),
+            vec2f(3.0, -1.0),
+            vec2f(-1.0, 3.0)
+          );
+          var output: VertexOutput;
+          output.position = vec4f(pos[vertexIndex], 0.0, 1.0);
+          return output;
+        }
+
+        @fragment
+        fn fragmentMain() -> @location(0) vec4f {
+          let color = uniforms.colorAndBrightness.xyz * uniforms.colorAndBrightness.w;
+          return vec4f(color, 1.0);
+        }
+      `;
+
+      // グラデーション用シェーダー
+      const shaderCode = `
+        struct Uniforms {
+          brightness: f32,
+          time: f32,
+        }
+
+        @group(0) @binding(0) var<uniform> uniforms: Uniforms;
+
+        struct VertexOutput {
+          @builtin(position) position: vec4f,
+          @location(0) uv: vec2f,
+        }
+
+        @vertex
+        fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
+          // フルスクリーン三角形
+          var pos = array<vec2f, 3>(
+            vec2f(-1.0, -1.0),
+            vec2f(3.0, -1.0),
+            vec2f(-1.0, 3.0)
+          );
+          var uv = array<vec2f, 3>(
+            vec2f(0.0, 1.0),
+            vec2f(2.0, 1.0),
+            vec2f(0.0, -1.0)
+          );
+
+          var output: VertexOutput;
+          output.position = vec4f(pos[vertexIndex], 0.0, 1.0);
+          output.uv = uv[vertexIndex];
+          return output;
+        }
+
+        // 円の距離関数
+        fn sdCircle(p: vec2f, center: vec2f, r: f32) -> f32 {
+          return length(p - center) - r;
+        }
+
+        // スムーズな円
+        fn smoothCircle(p: vec2f, center: vec2f, r: f32, softness: f32) -> f32 {
+          let d = sdCircle(p, center, r);
+          return 1.0 - smoothstep(0.0, softness, d);
+        }
+
+        @fragment
+        fn fragmentMain(input: VertexOutput) -> @location(0) vec4f {
+          let uv = input.uv;
+          let brightness = uniforms.brightness;
+          let time = uniforms.time;
+
+          // 背景グラデーション
+          var color = mix(
+            vec3f(0.08, 0.08, 0.16),
+            vec3f(0.16, 0.08, 0.24),
+            uv.y
+          );
+
+          // 輝度バー（上部）- HDRでは1.0を超える値が可能
+          if (uv.y > 0.82) {
+            let barLuminance = uv.x * brightness * 2.0;
+            color = vec3f(barLuminance);
+          }
+
+          // 輝く円たち
+          let aspect = 400.0 / 300.0;
+          let p = vec2f(uv.x * aspect, uv.y);
+
+          // 赤い円
+          let redCenter = vec2f(0.33 * aspect, 0.5);
+          let redGlow = smoothCircle(p, redCenter, 0.12, 0.15);
+          let redColor = vec3f(brightness * 1.5, 0.1, 0.1) * redGlow;
+          color += redColor;
+
+          // 緑の円
+          let greenCenter = vec2f(0.5 * aspect, 0.5);
+          let greenGlow = smoothCircle(p, greenCenter, 0.12, 0.15);
+          let greenColor = vec3f(0.1, brightness * 1.5, 0.1) * greenGlow;
+          color += greenColor;
+
+          // 青い円
+          let blueCenter = vec2f(0.67 * aspect, 0.5);
+          let blueGlow = smoothCircle(p, blueCenter, 0.12, 0.15);
+          let blueColor = vec3f(0.1, 0.1, brightness * 1.5) * blueGlow;
+          color += blueColor;
+
+          // 白い輝く円（中央下）- HDRで最も効果的
+          let whiteCenter = vec2f(0.5 * aspect, 0.25);
+          let whiteGlow = smoothCircle(p, whiteCenter, 0.1, 0.12);
+          // HDRでは2.0以上の値で「白より明るい」を表現
+          let whiteColor = vec3f(brightness * 2.5) * whiteGlow;
+          color += whiteColor;
+
+          // パルスする輝点（アニメーション）
+          let pulseIntensity = 0.5 + 0.5 * sin(time * 2.0);
+          let sparkleCenter = vec2f(0.5 * aspect, 0.65);
+          let sparkleGlow = smoothCircle(p, sparkleCenter, 0.03, 0.05);
+          let sparkleColor = vec3f(brightness * 3.0 * pulseIntensity) * sparkleGlow;
+          color += sparkleColor;
+
+          return vec4f(color, 1.0);
+        }
+      `;
+
+      // WebGPU HDRレンダラー
+      class WebGPUHDRRenderer {
+        constructor(canvas, toneMappingMode) {
+          this.canvas = canvas;
+          this.toneMappingMode = toneMappingMode;
+          this.device = null;
+          this.context = null;
+          this.pipeline = null;
+          this.uniformBuffer = null;
+          this.bindGroup = null;
+        }
+
+        async init(device) {
+          this.device = device;
+          this.context = this.canvas.getContext('webgpu');
+
+          // HDR用の設定: rgba16floatフォーマットとextendedトーンマッピング
+          const canvasFormat = navigator.gpu.getPreferredCanvasFormat();
+
+          this.context.configure({
+            device: this.device,
+            format: 'rgba16float',  // HDR用のフォーマット
+            toneMapping: { mode: this.toneMappingMode },  // "standard" or "extended"
+            alphaMode: 'premultiplied',
+          });
+
+          // シェーダーモジュール
+          const shaderModule = this.device.createShaderModule({
+            code: shaderCode,
+          });
+
+          // Uniformバッファ
+          this.uniformBuffer = this.device.createBuffer({
+            size: 8, // brightness(f32) + time(f32)
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          });
+
+          // バインドグループレイアウト
+          const bindGroupLayout = this.device.createBindGroupLayout({
+            entries: [{
+              binding: 0,
+              visibility: GPUShaderStage.FRAGMENT,
+              buffer: { type: 'uniform' },
+            }],
+          });
+
+          // パイプラインレイアウト
+          const pipelineLayout = this.device.createPipelineLayout({
+            bindGroupLayouts: [bindGroupLayout],
+          });
+
+          // レンダーパイプライン
+          this.pipeline = this.device.createRenderPipeline({
+            layout: pipelineLayout,
+            vertex: {
+              module: shaderModule,
+              entryPoint: 'vertexMain',
+            },
+            fragment: {
+              module: shaderModule,
+              entryPoint: 'fragmentMain',
+              targets: [{
+                format: 'rgba16float',
+              }],
+            },
+            primitive: {
+              topology: 'triangle-list',
+            },
+          });
+
+          // バインドグループ
+          this.bindGroup = this.device.createBindGroup({
+            layout: bindGroupLayout,
+            entries: [{
+              binding: 0,
+              resource: { buffer: this.uniformBuffer },
+            }],
+          });
+        }
+
+        render(brightness, time) {
+          if (!this.device) return;
+
+          // Uniformデータを更新
+          const uniformData = new Float32Array([brightness, time]);
+          this.device.queue.writeBuffer(this.uniformBuffer, 0, uniformData);
+
+          // コマンドエンコーダー
+          const commandEncoder = this.device.createCommandEncoder();
+
+          const renderPass = commandEncoder.beginRenderPass({
+            colorAttachments: [{
+              view: this.context.getCurrentTexture().createView(),
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            }],
+          });
+
+          renderPass.setPipeline(this.pipeline);
+          renderPass.setBindGroup(0, this.bindGroup);
+          renderPass.draw(3); // フルスクリーン三角形
+          renderPass.end();
+
+          this.device.queue.submit([commandEncoder.finish()]);
+        }
+      }
+
+      // 単色用レンダラー
+      class SolidColorRenderer {
+        constructor(canvas, toneMappingMode) {
+          this.canvas = canvas;
+          this.toneMappingMode = toneMappingMode;
+          this.device = null;
+          this.context = null;
+          this.pipeline = null;
+          this.uniformBuffer = null;
+          this.bindGroup = null;
+        }
+
+        async init(device) {
+          this.device = device;
+          this.context = this.canvas.getContext('webgpu');
+
+          this.context.configure({
+            device: this.device,
+            format: 'rgba16float',
+            toneMapping: { mode: this.toneMappingMode },
+            alphaMode: 'premultiplied',
+          });
+
+          const shaderModule = this.device.createShaderModule({
+            code: solidShaderCode,
+          });
+
+          // 16バイトアライメント: vec3f(12) + f32(4) = 16
+          this.uniformBuffer = this.device.createBuffer({
+            size: 16,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          });
+
+          const bindGroupLayout = this.device.createBindGroupLayout({
+            entries: [{
+              binding: 0,
+              visibility: GPUShaderStage.FRAGMENT,
+              buffer: { type: 'uniform' },
+            }],
+          });
+
+          const pipelineLayout = this.device.createPipelineLayout({
+            bindGroupLayouts: [bindGroupLayout],
+          });
+
+          this.pipeline = this.device.createRenderPipeline({
+            layout: pipelineLayout,
+            vertex: {
+              module: shaderModule,
+              entryPoint: 'vertexMain',
+            },
+            fragment: {
+              module: shaderModule,
+              entryPoint: 'fragmentMain',
+              targets: [{ format: 'rgba16float' }],
+            },
+            primitive: { topology: 'triangle-list' },
+          });
+
+          this.bindGroup = this.device.createBindGroup({
+            layout: bindGroupLayout,
+            entries: [{
+              binding: 0,
+              resource: { buffer: this.uniformBuffer },
+            }],
+          });
+        }
+
+        render(color, brightness) {
+          if (!this.device) return;
+
+          const uniformData = new Float32Array([color[0], color[1], color[2], brightness]);
+          this.device.queue.writeBuffer(this.uniformBuffer, 0, uniformData);
+
+          const commandEncoder = this.device.createCommandEncoder();
+          const renderPass = commandEncoder.beginRenderPass({
+            colorAttachments: [{
+              view: this.context.getCurrentTexture().createView(),
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            }],
+          });
+
+          renderPass.setPipeline(this.pipeline);
+          renderPass.setBindGroup(0, this.bindGroup);
+          renderPass.draw(3);
+          renderPass.end();
+
+          this.device.queue.submit([commandEncoder.finish()]);
+        }
+      }
+
+      // 色の定義（白は純粋な#ffffffではなく少しずらす）
+      const colors = {
+        white: [0.98, 0.98, 0.96],  // 少し暖色寄りにずらした白
+        red: [1.0, 0.0, 0.0],
+        green: [0.0, 1.0, 0.0],
+        blue: [0.0, 0.0, 1.0],
+        yellow: [1.0, 1.0, 0.0],
+        cyan: [0.0, 1.0, 1.0],
+        magenta: [1.0, 0.0, 1.0],
+      };
+
+      // 初期化
+      async function init() {
+        const supportInfo = document.getElementById('support-info');
+        const checks = [];
+
+        // WebGPUサポートチェック
+        if (!navigator.gpu) {
+          supportInfo.innerHTML = '<h3>エラー</h3><p>WebGPUがサポートされていません。Chrome 113以降を使用してください。</p>';
+          return;
+        }
+        checks.push('WebGPU: ✅ サポート');
+
+        // アダプターとデバイスを取得
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) {
+          supportInfo.innerHTML = '<h3>エラー</h3><p>WebGPUアダプターを取得できませんでした。</p>';
+          return;
+        }
+
+        const device = await adapter.requestDevice();
+        checks.push('WebGPU Device: ✅ 取得成功');
+
+        // HDRディスプレイチェック
+        const hdrDisplay = window.matchMedia('(dynamic-range: high)').matches;
+        checks.push(`HDRディスプレイ: ${hdrDisplay ? '✅ 検出' : '⚠️ 非検出（SDRディスプレイでは差が見えにくい場合があります）'}`);
+
+        supportInfo.innerHTML = '<h3>ブラウザ/ディスプレイ サポート状況</h3><ul>' +
+          checks.map(c => `<li>${c}</li>`).join('') + '</ul>';
+
+        // レンダラーを初期化
+        const sdrRenderer = new WebGPUHDRRenderer(
+          document.getElementById('canvas-sdr'),
+          'standard'  // SDR: 値を[0,1]にクランプ
+        );
+        const hdrRenderer = new WebGPUHDRRenderer(
+          document.getElementById('canvas-hdr'),
+          'extended'  // HDR: 1.0を超える値を許可
+        );
+
+        await sdrRenderer.init(device);
+        await hdrRenderer.init(device);
+
+        // 単色レンダラーを初期化（両方ともextendedで輝度の違いを比較）
+        const solidSdrRenderer = new SolidColorRenderer(
+          document.getElementById('canvas-solid-sdr'),
+          'extended'  // 両方extendedで輝度の違いを見る
+        );
+        const solidHdrRenderer = new SolidColorRenderer(
+          document.getElementById('canvas-solid-hdr'),
+          'extended'
+        );
+
+        await solidSdrRenderer.init(device);
+        await solidHdrRenderer.init(device);
+
+        // 単色を更新する関数
+        function updateSolidCanvases() {
+          const colorName = document.getElementById('color-select').value;
+          const color = colors[colorName];
+          const solidBrightness = parseFloat(document.getElementById('solid-brightness').value);
+          document.getElementById('solid-brightness-value').textContent = solidBrightness.toFixed(1);
+          document.getElementById('hdr-brightness-label').textContent = solidBrightness.toFixed(1);
+
+          // 左は常に輝度1.0、右は選択したHDR輝度
+          solidSdrRenderer.render(color, 1.0);
+          solidHdrRenderer.render(color, solidBrightness);
+        }
+
+        document.getElementById('color-select').addEventListener('change', updateSolidCanvases);
+        document.getElementById('solid-brightness').addEventListener('input', updateSolidCanvases);
+        updateSolidCanvases();
+
+        // グラデーションアニメーションループ
+        let startTime = performance.now();
+
+        function updateGradientCanvases() {
+          const brightness = parseFloat(document.getElementById('brightness').value);
+          document.getElementById('brightness-value').textContent = brightness.toFixed(1);
+
+          const time = (performance.now() - startTime) / 1000;
+
+          sdrRenderer.render(brightness, time);
+          hdrRenderer.render(brightness, time);
+
+          requestAnimationFrame(updateGradientCanvases);
+        }
+
+        updateGradientCanvases();
+      }
+
+      init().catch(console.error);
+    </script>
 
   </body>
 </html>
